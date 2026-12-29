@@ -1,0 +1,95 @@
+# A demo of AegisVlt on one machine. Run it with:
+#
+#   docker compose -f deploy/demo/compose.yaml run --rm demo
+#
+# and remove everything with:
+#
+#   docker compose -f deploy/demo/compose.yaml down -v
+#
+# NOT a template for a real setup: it has a fixed database password, no TLS,
+# and an OIDC issuer that signs anything for anyone. For that reason it
+# publishes no ports on the host.
+name: aegisvlt-demo
+
+x-database: &database
+  AEGISVLT_DATABASE_URL: postgres://postgres:demo@postgres:5432/postgres?sslmode=disable
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: demo
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP, because the server that runs the first setup has none.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  keygen:
+    build: &demo-image
+      context: ../..
+      target: demo
+    # Keeps an existing key, because the database depends on it.
+    command:
+      - sh
+      - -euc
+      - |
+        [ -e /keys/master.key ] && exit 0
+        umask 077
+        aegisvlt-server keygen > /keys/new
+        mv /keys/new /keys/master.key
+    volumes:
+      - keys:/keys
+
+  migrate:
+    build: &server-image
+      context: ../..
+      target: server
+    command: ["migrate"]
+    environment: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  issuer:
+    build:
+      context: ../..
+      target: issuer
+    command: ["-listen", ":9000", "-url", "http://issuer:9000"]
+
+  server:
+    build: *server-image
+    environment:
+      <<: *database
+      AEGISVLT_MASTER_KEY_FILE: /keys/master.key
+      AEGISVLT_LISTEN: ":8080"
+      AEGISVLT_ALLOW_PLAIN_HTTP: "true"
+      AEGISVLT_OIDC_ISSUER: http://issuer:9000
+      AEGISVLT_OIDC_AUDIENCE: aegisvlt-demo
+      AEGISVLT_UNSAFE_TEST_ISSUER: "true"
+    volumes:
+      - keys:/keys:ro
+    depends_on:
+      keygen:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+      issuer:
+        condition: service_started
+
+  demo:
+    build: *demo-image
+    environment:
+      <<: *database
+      AEGISVLT_SERVER: http://server:8080
+      AEGISVLT_ALLOW_PLAIN_HTTP: "true"
+    depends_on:
+      server:
+        condition: service_started
+
+volumes:
+  database:
+  keys:
