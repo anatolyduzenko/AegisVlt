@@ -26,7 +26,7 @@ The server process, its master key file and the configured OIDC issuer are trust
 | Finding out which projects exist | A workload gets the same answer for every environment it cannot have. | `TestFetchHidesWhatExists` |
 | Auditor who tries to change something | Roles are checked on every admin route. | `TestAuditorIsReadOnly` |
 | Leaked admin token | It expires, and can be revoked. Revoking works from the next request. | `TestAdminTokenRejected`, `TestRevoke` |
-| Values in shell history or the process list | The CLI takes values only from stdin, a prompt or a file. | `TestSecretSetRefusesValueArgument` |
+| Values in shell history or the process list | The CLI takes values only from stdin, a prompt or a file. | `TestSecretSetRefusesValueArgument`, `TestPromptRefusesSeveralLines` |
 | Token sent to another host, or without encryption | The CLI does not follow redirects, and refuses plain HTTP to other machines unless it is allowed explicitly. | `TestRedirectsAreNotFollowed`, `TestPlainHTTPRefused` |
 | Command that reads the credentials of `aegisvlt run` | They are removed from its environment. | `TestRunHidesItsCredentials` |
 | Trusting GitHub's issuer before policies exist | The server refuses to start with it. | `TestConfigRejects` |

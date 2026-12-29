@@ -18,6 +18,16 @@ type VersionInfo struct {
 	CreatedAt    time.Time
 }
 
+const selectHistory = `
+	select v.version, v.kind, v.rolled_back_to,
+	       array(select s.name from secret_entries s
+	             where s.environment_id = v.environment_id and s.version = v.version
+	             order by s.name collate "C"),
+	       v.created_by, v.created_at
+	from environment_versions v
+	where v.environment_id = $1
+	order by v.version desc`
+
 // History returns all versions of an environment, newest first. Changed
 // holds the names set or deleted in each version, sorted.
 func (v *Vault) History(ctx context.Context, project, env string) ([]VersionInfo, error) {
@@ -27,15 +37,7 @@ func (v *Vault) History(ctx context.Context, project, env string) ([]VersionInfo
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			select v.version, v.kind, v.rolled_back_to,
-			       array(select s.name from secret_entries s
-			             where s.environment_id = v.environment_id and s.version = v.version
-			             order by s.name collate "C"),
-			       v.created_by, v.created_at
-			from environment_versions v
-			where v.environment_id = $1
-			order by v.version desc`, e.id)
+		rows, err := tx.Query(ctx, selectHistory, e.id)
 		if err != nil {
 			return err
 		}

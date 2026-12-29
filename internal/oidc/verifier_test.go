@@ -309,3 +309,38 @@ func TestNewVerifierRejectsAtOnce(t *testing.T) {
 		})
 	}
 }
+
+// The keys are fetched when the first token arrives, and again for a key ID
+// that is not known.
+func TestVerifyWithoutKeys(t *testing.T) {
+	var issuer *testissuer.Issuer
+	var down atomic.Bool
+	down.Store(true)
+	url := serve(t, func(url string) http.Handler {
+		issuer = newIssuer(t, url)
+		handler := issuer.Handler()
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/jwks" && down.Load() {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			handler.ServeHTTP(w, r)
+		})
+	})
+	v := newVerifier(t, url)
+	raw := mint(t, issuer, map[string]any{"aud": audience})
+	if _, err := v.Verify(t.Context(), raw); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("err = %v, want ErrUnavailable", err)
+	}
+	if _, err := v.Verify(t.Context(), "garbage"); !errors.Is(err, ErrInvalidToken) {
+		t.Fatalf("garbage: err = %v, want ErrInvalidToken", err)
+	}
+	down.Store(false)
+	if _, err := v.Verify(t.Context(), raw); err != nil {
+		t.Fatalf("after the outage: %v", err)
+	}
+	down.Store(true)
+	if _, err := v.Verify(t.Context(), raw); err != nil {
+		t.Fatalf("with cached keys: %v", err)
+	}
+}

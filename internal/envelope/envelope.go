@@ -15,6 +15,10 @@ import (
 // so that error messages never reveal why decryption failed.
 var ErrDecrypt = errors.New("aegisvlt: cannot decrypt")
 
+// Overhead is how much longer a sealed blob is than its plaintext: a 12-byte
+// nonce and a 16-byte tag.
+const Overhead = 28
+
 // aadPrefix names the AAD scheme. It is never changed for an existing
 // deployment, because every stored ciphertext was sealed under it.
 const aadPrefix = "aegisvlt/secret/v1"
