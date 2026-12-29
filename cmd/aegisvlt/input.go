@@ -52,30 +52,39 @@ func promptOrRead(ctx context.Context, stdin io.Reader, stderr io.Writer, name, 
 		return readSecretValue(stdin, fromFile)
 	}
 	fd := int(file.Fd())
-	state, err := term.GetState(fd)
+	// ReadPassword turns the echo off and on again by itself. It stays off
+	// here until the rest of a paste has arrived.
+	state, err := term.MakeRaw(fd)
 	if err != nil {
 		return "", fmt.Errorf("read the value: %w", err)
 	}
-	fmt.Fprintf(stderr, "Value of %s (not shown): ", name)
+	defer func() {
+		term.Restore(fd, state)
+		fmt.Fprintln(stderr)
+	}()
+	fmt.Fprintf(stderr, "Value of %s (one line, not shown): ", name)
+
 	type result struct {
 		data []byte
+		more bool
 		err  error
 	}
 	done := make(chan result, 1)
 	go func() {
 		data, err := term.ReadPassword(fd)
-		done <- result{data, err}
+		done <- result{data, err == nil && discardInput(fd), err}
 	}()
 	select {
 	case <-ctx.Done():
-		// ReadPassword is still waiting, so it cannot turn the echo back on.
-		term.Restore(fd, state)
-		fmt.Fprintln(stderr)
 		return "", errors.New("interrupted")
 	case r := <-done:
-		fmt.Fprintln(stderr)
-		if r.err != nil {
+		switch {
+		case r.err != nil:
 			return "", fmt.Errorf("read the value: %w", r.err)
+		case r.more:
+			return "", errors.New("the value has more than one line, and nothing was stored: use --from-file, or pipe it to stdin")
+		case len(r.data) >= maxTerminalLine:
+			return "", errors.New("the value is too long for a terminal, and nothing was stored: use --from-file, or pipe it to stdin")
 		}
 		return checked(string(r.data))
 	}

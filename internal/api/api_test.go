@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -38,6 +39,8 @@ type fixture struct {
 	log     *bytes.Buffer // requests in tests are sequential
 	issuer  *testissuer.Issuer
 
+	stopIssuer func()
+
 	admin, auditor, workload string // tokens
 }
 
@@ -62,6 +65,7 @@ func newFixture(t *testing.T) *fixture {
 	server.Config.Handler = f.issuer.Handler()
 	server.Start()
 	t.Cleanup(server.Close)
+	f.stopIssuer = server.Close
 	verifier, err := oidc.NewVerifier(t.Context(), url, audience)
 	f.must(err)
 
@@ -306,6 +310,8 @@ func TestInvalidRequests(t *testing.T) {
 		"duplicate name": `{"set":{"A":"1","A":"2"}}`,
 		"wrong type":     `{"set":{"A":1}}`,
 		"empty change":   `{}`,
+		"null value":     `{"set":{"API_KEY":null}}`,
+		"null name":      `{"delete":[null]}`,
 		// A decoder that replaces these would silently store another value.
 		"invalid UTF-8":  "{\"set\":{\"A\":\"\xff\"}}",
 		"lone surrogate": `{"set":{"A":"\ud800"}}`,
@@ -414,13 +420,13 @@ func TestRequestLog(t *testing.T) {
 }
 
 func TestBodyLimit(t *testing.T) {
-	const limit = 2 << 20
+	const limit, smallLimit = 8 << 20, 64 << 10
 	f := newFixture(t)
 	body := `{"set":{"A":"1"}}`
 	body += strings.Repeat(" ", limit-len(body))
 	requireStatus(t, f.do("PATCH", secrets, f.admin, body), 200)
 	requireError(t, f.do("PATCH", secrets, f.admin, body+" "), 413, "too_large")
-	fetch := `{"project":"shop","environment":"prod"}` + strings.Repeat(" ", limit)
+	fetch := `{"project":"shop","environment":"prod"}` + strings.Repeat(" ", smallLimit)
 	requireError(t, f.do("POST", "/v1/fetch", f.workload, fetch), 413, "too_large")
 }
 
@@ -431,4 +437,27 @@ func TestHealth(t *testing.T) {
 	f.pool.Close()
 	requireStatus(t, f.do("GET", "/healthz", "", ""), 200)
 	requireStatus(t, f.do("GET", "/readyz", "", ""), 503)
+}
+
+// JSON escapes make a body longer than its values. The limit for bodies must
+// not refuse what the limits for values allow.
+func TestBodyLimitAllowsFullEnvironment(t *testing.T) {
+	f := newFixture(t)
+	full := make(map[string]string)
+	for i := range 15 {
+		full[fmt.Sprintf("S%d", i)] = strings.Repeat("\x01", 64<<10) // six bytes each in JSON
+	}
+	body, err := json.Marshal(map[string]any{"set": full})
+	f.must(err)
+	requireStatus(t, f.do("PATCH", secrets, f.admin, string(body)), 200)
+}
+
+// An outage of the issuer must not look like a bad token.
+func TestFetchWhenIssuerIsDown(t *testing.T) {
+	f := newFixture(t)
+	f.stopIssuer()
+	requireError(t, f.fetch("shop", "prod"), 503, "unavailable")
+	if log := f.log.String(); !strings.Contains(log, `"level":"ERROR"`) || !strings.Contains(log, "fetching keys") {
+		t.Errorf("the log does not hold the cause as an error: %s", log)
+	}
 }

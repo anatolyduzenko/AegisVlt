@@ -371,3 +371,28 @@ func TestCreateRejects(t *testing.T) {
 		requireInvalid(t, v.CreateEnvironment(context.Background(), "shop", name))
 	}
 }
+
+// A damaged value must not block the change that repairs it.
+func TestApplyRepairsDamagedValue(t *testing.T) {
+	for name, damage := range map[string]string{"short": `'\x00'`, "changed": `set_byte(ciphertext, 0, get_byte(ciphertext, 0) # 1)`} {
+		for repair, change := range map[string]Change{
+			"set":    {Set: map[string]string{"A": "new"}},
+			"delete": {Delete: []string{"A"}},
+		} {
+			t.Run(name+" "+repair, func(t *testing.T) {
+				v, pool := newVault(t)
+				mustApply(t, v, Change{Set: map[string]string{"A": "1", "B": "2"}})
+				if _, err := pool.Exec(t.Context(), `update secret_entries set ciphertext = `+damage+` where name = 'A'`); err != nil {
+					t.Fatalf("damage: %v", err)
+				}
+				if _, err := v.Fetch(t.Context(), "shop", "prod"); !errors.Is(err, envelope.ErrDecrypt) {
+					t.Fatalf("Fetch: err = %v, want ErrDecrypt", err)
+				}
+				mustApply(t, v, change)
+				want := map[string]string{"B": "2"}
+				maps.Copy(want, change.Set)
+				requireBundle(t, v, 2, want)
+			})
+		}
+	}
+}

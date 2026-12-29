@@ -78,11 +78,7 @@ func (v *Vault) Apply(ctx context.Context, project, env, actor string, c Change)
 		if err != nil {
 			return err
 		}
-		secrets, err := decrypt(e, dataKey, entries)
-		if err != nil {
-			return err
-		}
-		if err := c.applyTo(secrets); err != nil {
+		if err := c.checkResult(entries); err != nil {
 			return err
 		}
 		version = e.version + 1
@@ -279,22 +275,30 @@ func (c Change) validate() error {
 	return nil
 }
 
-// applyTo updates secrets to the state after the change, and checks that
-// state against the limits.
-func (c Change) applyTo(secrets map[string]string) error {
+// checkResult checks the state after the change against the limits.
+//
+// It takes the sizes from the ciphertexts and does not decrypt them, so that
+// a damaged value can still be replaced or deleted.
+func (c Change) checkResult(current []entry) error {
+	sizes := make(map[string]int, len(current)+len(c.Set))
+	for _, en := range current {
+		sizes[en.Name] = max(0, len(en.Ciphertext)-envelope.Overhead)
+	}
 	for _, name := range c.Delete {
-		if _, ok := secrets[name]; !ok {
+		if _, ok := sizes[name]; !ok {
 			return invalidf("cannot delete %s: no such secret", name)
 		}
-		delete(secrets, name)
+		delete(sizes, name)
 	}
-	maps.Copy(secrets, c.Set)
-	if len(secrets) > maxSecrets {
-		return invalidf("the environment would hold %d secrets, more than %d", len(secrets), maxSecrets)
+	for name, value := range c.Set {
+		sizes[name] = len(value)
+	}
+	if len(sizes) > maxSecrets {
+		return invalidf("the environment would hold %d secrets, more than %d", len(sizes), maxSecrets)
 	}
 	total := 0
-	for _, value := range secrets {
-		total += len(value)
+	for _, size := range sizes {
+		total += size
 	}
 	if total > maxTotalBytes {
 		return invalidf("the environment would hold %d bytes of values, more than %d", total, maxTotalBytes)

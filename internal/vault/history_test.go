@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/anatolyduzenko/AegisVlt/internal/envelope"
 )
@@ -173,5 +176,38 @@ func TestHistoryAndRollbackUnknownEnvironment(t *testing.T) {
 	}
 	if _, err := v.Rollback(t.Context(), "shop", "dev", "bob", 1); !errors.Is(err, ErrNotFound) {
 		t.Errorf("Rollback: err = %v, want ErrNotFound", err)
+	}
+}
+
+// Without an index on the version, the time grows with the square of the
+// number of versions.
+func TestHistoryUsesVersionIndex(t *testing.T) {
+	v, pool := newVault(t)
+	mustApply(t, v, Change{Set: map[string]string{"A": "1"}})
+	for _, sql := range []string{
+		`insert into environment_versions (environment_id, version, kind, created_by)
+		 select id, n, 'change', 'x' from environments, generate_series(2, 2000) n`,
+		`insert into secret_entries (environment_id, name, version)
+		 select id, 'N' || n % 20, n from environments, generate_series(2, 2000) n`,
+		`analyze`,
+	} {
+		if _, err := pool.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("Exec: %v", err)
+		}
+	}
+	var envID string
+	if err := pool.QueryRow(t.Context(), `select id::text from environments`).Scan(&envID); err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	rows, err := pool.Query(t.Context(), `explain `+selectHistory, envID)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	if text := strings.Join(plan, "\n"); !strings.Contains(text, "secret_entries_version") {
+		t.Errorf("the plan does not use the index:\n%s", text)
 	}
 }

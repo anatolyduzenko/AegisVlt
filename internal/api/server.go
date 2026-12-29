@@ -3,8 +3,10 @@ package api
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,8 +21,11 @@ import (
 )
 
 const (
-	maxBodyBytes = 2 << 20
-	readyTimeout = 2 * time.Second
+	maxBodyBytes = 64 << 10
+	// maxChangeBytes is for changes of secrets. An environment holds up to
+	// 1 MiB of values, and JSON may need six bytes for one, as in \u0001.
+	maxChangeBytes = 8 << 20
+	readyTimeout   = 2 * time.Second
 )
 
 // Fetcher returns the secrets of an environment.
@@ -93,7 +98,7 @@ func (s *server) handle(next func(*call) error) http.HandlerFunc {
 			if e.status == http.StatusUnauthorized {
 				w.Header().Set("WWW-Authenticate", "Bearer")
 			}
-			if e.status == http.StatusInternalServerError {
+			if e.status >= http.StatusInternalServerError {
 				level = slog.LevelError
 			}
 			c.json(e.status, ErrorResponse{ErrorDetail{Code: e.code, Message: e.message}})
@@ -138,26 +143,35 @@ func (c *call) json(status int, body any) error {
 	return nil
 }
 
-// decode reads the request body into target.
+// decode reads the request body, of at most limit bytes, into target.
 //
 // It uses encoding/json/v2, because v1 replaces invalid UTF-8 and lone
 // surrogates without an error, which would store another value than the
 // caller sent. Decoding errors may quote the body, so they are dropped.
-func (c *call) decode(target any) error {
-	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, maxBodyBytes))
+func (c *call) decode(target any, limit int64) error {
+	body, err := io.ReadAll(http.MaxBytesReader(c.w, c.r.Body, limit))
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		return &apiError{status: http.StatusRequestEntityTooLarge, code: CodeTooLarge, message: "request body is larger than 2 MiB"}
+		return &apiError{status: http.StatusRequestEntityTooLarge, code: CodeTooLarge, message: fmt.Sprintf("request body is larger than %d bytes", limit)}
 	}
 	if err != nil {
 		return &apiError{status: http.StatusBadRequest, code: CodeInvalid, message: "cannot read the request body"}
 	}
-	if err := json.Unmarshal(body, target, json.RejectUnknownMembers(true)); err != nil {
+	if err := json.Unmarshal(body, target, json.RejectUnknownMembers(true), rejectNullStrings); err != nil {
 		return &apiError{status: http.StatusBadRequest, code: CodeInvalid,
-			message: "request body must be valid JSON in UTF-8, with only the fields of this route and no duplicate names"}
+			message: "request body must be valid JSON in UTF-8, with only the fields of this route, no duplicate names and no null values"}
 	}
 	return nil
 }
+
+// rejectNullStrings makes null an error where a string is expected. By
+// default it becomes "", which would replace a secret with an empty one.
+var rejectNullStrings = json.WithUnmarshalers(json.UnmarshalFromFunc(func(d *jsontext.Decoder, _ *string) error {
+	if d.PeekKind() == 'n' {
+		return errors.New("null is not a string")
+	}
+	return errors.ErrUnsupported // decode it as usual
+}))
 
 // bearer returns the token of the request, or "".
 func (c *call) bearer() string {

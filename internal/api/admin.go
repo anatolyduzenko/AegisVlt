@@ -25,7 +25,7 @@ func (s *server) listProjects(c *call) error {
 
 func (s *server) createProject(c *call) error {
 	var req CreateRequest
-	if err := c.decode(&req); err != nil {
+	if err := c.decode(&req, maxBodyBytes); err != nil {
 		return err
 	}
 	if err := s.Vault.CreateProject(c.r.Context(), req.Name); err != nil {
@@ -36,7 +36,7 @@ func (s *server) createProject(c *call) error {
 
 func (s *server) createEnvironment(c *call) error {
 	var req CreateRequest
-	if err := c.decode(&req); err != nil {
+	if err := c.decode(&req, maxBodyBytes); err != nil {
 		return err
 	}
 	if err := s.Vault.CreateEnvironment(c.r.Context(), c.project(), req.Name); err != nil {
@@ -59,7 +59,7 @@ func (s *server) listSecrets(c *call) error {
 
 func (s *server) changeSecrets(c *call) error {
 	var req ChangeRequest
-	if err := c.decode(&req); err != nil {
+	if err := c.decode(&req, maxChangeBytes); err != nil {
 		return err
 	}
 	version, err := s.Vault.Apply(c.r.Context(), c.project(), c.environment(), c.caller,
@@ -87,7 +87,7 @@ func (s *server) listVersions(c *call) error {
 
 func (s *server) rollback(c *call) error {
 	var req RollbackRequest
-	if err := c.decode(&req); err != nil {
+	if err := c.decode(&req, maxBodyBytes); err != nil {
 		return err
 	}
 	version, err := s.Vault.Rollback(c.r.Context(), c.project(), c.environment(), c.caller, req.To)

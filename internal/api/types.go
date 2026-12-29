@@ -11,6 +11,7 @@ const (
 	CodeExists       = "exists"
 	CodeTooLarge     = "too_large"
 	CodeInternal     = "internal"
+	CodeUnavailable  = "unavailable"
 )
 
 // ErrorResponse is the body of every error.
